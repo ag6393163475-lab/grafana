@@ -3,8 +3,14 @@ import { HttpResponse, http } from 'msw';
 import { act, render, screen, userEvent, waitFor } from 'test/test-utils';
 
 import { OpenAssistantButton, useAssistant } from '@grafana/assistant';
-import { PluginExtensionTypes } from '@grafana/data';
-import { reportInteraction, setBackendSrv, setPluginLinksHook } from '@grafana/runtime';
+import { type CommandPaletteSearchProvider, type PluginExtensionFunction, PluginExtensionTypes } from '@grafana/data';
+import {
+  type UsePluginFunctionsResult,
+  reportInteraction,
+  setBackendSrv,
+  setPluginFunctionsHook,
+  setPluginLinksHook,
+} from '@grafana/runtime';
 import { setGetObservablePluginLinks } from '@grafana/runtime/internal';
 import { setTestFlags } from '@grafana/test-utils/feature-flags';
 import { setupMockServer } from '@grafana/test-utils/server';
@@ -23,6 +29,9 @@ setPluginLinksHook(() => ({
   isLoading: false,
 }));
 setGetObservablePluginLinks(getObservablePluginLinks);
+
+const noPluginFunctions = { functions: [], isLoading: false };
+setPluginFunctionsHook(() => noPluginFunctions);
 
 setBackendSrv(backendSrv);
 const server = setupMockServer();
@@ -90,7 +99,12 @@ const triggerEmptyState = async () => {
 
 describe('CommandPalette', () => {
   beforeEach(() => {
-    setTestFlags({ 'dashboard.notebooks': false, 'grafana.cmdkHybridSearch': false });
+    setTestFlags({
+      'dashboard.notebooks': false,
+      'grafana.cmdkHybridSearch': false,
+      'grafana.cmdkExtensionSearch': false,
+    });
+    setPluginFunctionsHook(() => noPluginFunctions);
     jest.mocked(KBarPortal).mockImplementation(({ children }) => <div>{children}</div>);
     setPluginLinksHook(() => ({
       links: [],
@@ -276,6 +290,138 @@ describe('CommandPalette', () => {
         'href',
         expect.stringContaining('/notebooks/nb1')
       );
+    });
+  });
+
+  describe('extension search results', () => {
+    const SECTION_TITLE = 'Test plugin results';
+
+    const setSearchProvider = (fn: CommandPaletteSearchProvider) => {
+      const extension: PluginExtensionFunction<CommandPaletteSearchProvider> = {
+        id: 'test-plugin/search',
+        type: PluginExtensionTypes.function,
+        title: SECTION_TITLE,
+        description: '',
+        pluginId: 'test-plugin',
+        fn,
+      };
+      // The runtime hook is generic over the function signature; the palette only requests search providers.
+      const result = { functions: [extension] as Array<PluginExtensionFunction<never>>, isLoading: false };
+      setPluginFunctionsHook(() => result satisfies UsePluginFunctionsResult<never>);
+    };
+
+    const wait = (ms: number) => act(() => new Promise<void>((resolve) => setTimeout(resolve, ms)));
+
+    beforeEach(() => {
+      setTestFlags({ 'grafana.cmdkExtensionSearch': true });
+    });
+
+    it('does not call providers when the feature flag is off', async () => {
+      setTestFlags({ 'grafana.cmdkExtensionSearch': false });
+      const provider = jest.fn().mockResolvedValue([]);
+      setSearchProvider(provider);
+      setup();
+
+      const input = screen.getByPlaceholderText('Search or jump to...');
+      await userEvent.type(input, 'orders');
+      await wait(400);
+
+      expect(input).toHaveValue('orders');
+      expect(provider).not.toHaveBeenCalled();
+    });
+
+    it('calls providers only once the query has two characters', async () => {
+      const provider = jest.fn().mockResolvedValue([]);
+      setSearchProvider(provider);
+      setup();
+
+      const input = screen.getByPlaceholderText('Search or jump to...');
+      await userEvent.type(input, 'o');
+      await wait(400);
+      expect(provider).not.toHaveBeenCalled();
+
+      await userEvent.type(input, 'r');
+
+      await waitFor(() => expect(provider).toHaveBeenCalledTimes(1));
+      expect(provider).toHaveBeenCalledWith({ searchQuery: 'or', signal: expect.any(AbortSignal) });
+    });
+
+    it('shows results under the extension title and links to their path', async () => {
+      setSearchProvider(async () => [
+        { id: 'svc-1', title: 'Orders service', description: 'Checkout flow', path: '/a/test-plugin/orders' },
+      ]);
+      setup();
+
+      await userEvent.type(screen.getByPlaceholderText('Search or jump to...'), 'orders');
+
+      expect(await screen.findByText(SECTION_TITLE)).toBeInTheDocument();
+      const row = (await screen.findByText('Orders service')).closest('a');
+      expect(row).toHaveAttribute('href', '/a/test-plugin/orders');
+      expect(row).toHaveTextContent('Checkout flow');
+    });
+
+    it('calls onSelect instead of navigating when a result has one', async () => {
+      const onSelect = jest.fn();
+      setSearchProvider(async () => [
+        { id: 'svc-1', title: 'Orders service', path: '/a/test-plugin/orders', onSelect },
+      ]);
+      setup();
+
+      await userEvent.type(screen.getByPlaceholderText('Search or jump to...'), 'orders');
+      const row = (await screen.findByText('Orders service')).closest('a');
+
+      expect(await isNavigationCancelledOnClick(row!)).toBe(true);
+      expect(onSelect).toHaveBeenCalledTimes(1);
+    });
+
+    it('aborts the signal of an in-flight query when the query changes', async () => {
+      const signals: AbortSignal[] = [];
+      setSearchProvider(({ signal }) => {
+        signals.push(signal);
+        return new Promise(() => {});
+      });
+      setup();
+
+      const input = screen.getByPlaceholderText('Search or jump to...');
+      await userEvent.type(input, 'or');
+      await waitFor(() => expect(signals).toHaveLength(1));
+      expect(signals[0].aborted).toBe(false);
+
+      await userEvent.type(input, 'd');
+
+      await waitFor(() => expect(signals).toHaveLength(2));
+      expect(signals[0].aborted).toBe(true);
+      expect(signals[1].aborted).toBe(false);
+    });
+
+    it('aborts the signal of a pending query when the palette unmounts', async () => {
+      let signal: AbortSignal | undefined;
+      setSearchProvider(({ signal: s }) => {
+        signal = s;
+        return new Promise(() => {});
+      });
+      const { unmount } = setup();
+
+      await userEvent.type(screen.getByPlaceholderText('Search or jump to...'), 'orders');
+      await waitFor(() => expect(signal).toBeDefined());
+      unmount();
+
+      expect(signal?.aborted).toBe(true);
+    });
+
+    it('shows the empty state only after pending providers have settled', async () => {
+      let resolveSearch: (results: []) => void = () => {};
+      const provider = jest.fn(() => new Promise<[]>((resolve) => (resolveSearch = resolve)));
+      setSearchProvider(provider);
+      setup();
+
+      await userEvent.type(screen.getByPlaceholderText('Search or jump to...'), 'zzznomatch');
+      await waitFor(() => expect(provider).toHaveBeenCalledTimes(1));
+      expect(screen.queryByText('No results found')).not.toBeInTheDocument();
+
+      await act(async () => resolveSearch([]));
+
+      expect(await screen.findByText('No results found')).toBeInTheDocument();
     });
   });
 

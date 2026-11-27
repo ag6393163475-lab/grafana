@@ -217,6 +217,7 @@ export enum PluginExtensionPoints {
   AlertingRecordingRuleAction = 'grafana/alerting/recordingrule/action',
   AlertingRuleQueryEditor = 'grafana/alerting/alertingrule/queryeditor',
   CommandPalette = 'grafana/commandpalette/action',
+  CommandPaletteSearch = 'grafana/commandpalette/search/v0-alpha',
   DashboardPanelMenu = 'grafana/dashboard/panel/menu',
   DashboardEmpty = 'grafana/dashboard/empty',
   DashboardSidebar = 'grafana/dashboard/sidebar/v1',
@@ -399,6 +400,40 @@ export type PluginExtensionDataSourceConfigContext<
 };
 
 export type PluginExtensionCommandPaletteContext = {};
+
+/**
+ * Context passed to a command palette search provider registered at the
+ * `grafana/commandpalette/search/v0-alpha` extension point.
+ */
+export type PluginExtensionCommandPaletteSearchContext = {
+  /** What the user typed in the command palette. */
+  searchQuery: string;
+  /** Aborted when the query changes, the palette closes, or the provider takes too long. */
+  signal: AbortSignal;
+};
+
+/**
+ * A single result a plugin contributes to the command palette.
+ * At most five results per plugin are shown.
+ */
+export type CommandPaletteSearchResult = {
+  /** Unique within the plugin. Results with an empty id or title are dropped. */
+  id: string;
+  title: string;
+  description?: string;
+  /** Where to navigate when the result is selected. Ignored if `onSelect` is set. */
+  path?: string;
+  /** Called when the result is selected. Navigation to `path` does not happen when this is set. */
+  onSelect?: () => void;
+};
+
+/**
+ * Function a plugin registers with `addFunction` at the `grafana/commandpalette/search/v0-alpha`
+ * extension point. The function's `title` becomes the section header in the command palette.
+ */
+export type CommandPaletteSearchProvider = (
+  context: PluginExtensionCommandPaletteSearchContext
+) => Promise<CommandPaletteSearchResult[]>;
 
 export type PluginExtensionResourceAttributesContext = {
   // Key-value pairs of resource attributes, attribute name is the key

@@ -17,11 +17,13 @@ import { KBarResults } from './KBarResults';
 import { KBarSearch } from './KBarSearch';
 import { ResultItem } from './ResultItem';
 import { useSearchResults } from './actions/dashboardActions';
+import { type ExtensionSearchSection } from './actions/extensionSearch';
 import {
   useRegisterExtensionActions,
   useRegisterRecentDashboardsActions,
   useRegisterStaticActions,
 } from './actions/useActions';
+import { useExtensionSearchResults } from './actions/useExtensionSearchResults';
 import { bucketQueryLength } from './bucketQueryLength';
 import { resetCommandPaletteInputMode, setCommandPaletteInputMode } from './inputMode';
 import { useRegisterRecentScopesActions, useRegisterScopesActions } from './scopes/scopeActions';
@@ -69,6 +71,12 @@ function CommandPaletteContents() {
   // the currentRootActionId. Because these search results are manually added to the list later, they would show every
   // time.
   const { searchResults, isFetchingSearchResults } = useSearchResults({ searchQuery, show: !currentRootActionId });
+
+  const { extensionSearchSections, isFetchingExtensionSearch } = useExtensionSearchResults({
+    searchQuery,
+    show: !currentRootActionId,
+  });
+  const isFetching = isFetchingSearchResults || isFetchingExtensionSearch;
 
   const hybridSearchEnabled = useFlagGrafanaCmdkHybridSearch();
   const ref = useRef<HTMLDivElement>(null);
@@ -138,14 +146,13 @@ function CommandPaletteContents() {
                 className={styles.search}
               />
               {hybridSearchEnabled && <AskAssistantPill />}
-              <div className={styles.loadingBarContainer}>
-                {isFetchingSearchResults && <LoadingBar width={500} delay={0} />}
-              </div>
+              <div className={styles.loadingBarContainer}>{isFetching && <LoadingBar width={500} delay={0} />}</div>
             </div>
             {scopesRow ? <div className={styles.searchContainer}>{scopesRow}</div> : null}
             <RenderResults
-              isFetchingSearchResults={isFetchingSearchResults}
+              isFetchingSearchResults={isFetching}
               searchResults={searchResults}
+              extensionSearchSections={extensionSearchSections}
               searchQuery={searchQuery}
               hybridSearchEnabled={hybridSearchEnabled}
             />
@@ -189,6 +196,7 @@ function AncestorBreadcrumbs() {
 interface RenderResultsProps {
   isFetchingSearchResults: boolean;
   searchResults: CommandPaletteAction[];
+  extensionSearchSections: ExtensionSearchSection[];
   searchQuery: string;
   // For event reporting
   hybridSearchEnabled: boolean;
@@ -197,6 +205,7 @@ interface RenderResultsProps {
 const RenderResults = ({
   isFetchingSearchResults,
   searchResults,
+  extensionSearchSections,
   searchQuery,
   hybridSearchEnabled,
 }: RenderResultsProps) => {
@@ -232,6 +241,17 @@ const RenderResults = ({
     [searchResults]
   );
 
+  const extensionSearchItems = useMemo(
+    () =>
+      extensionSearchSections
+        .filter((section) => section.actions.length > 0)
+        .flatMap((section) => [
+          section.title,
+          ...section.actions.map((action) => new ActionImpl(action, { store: {} })),
+        ]),
+    [extensionSearchSections]
+  );
+
   const items = useMemo(() => {
     const results = [...kbarResults];
     if (folderResultItems.length > 0) {
@@ -246,6 +266,7 @@ const RenderResults = ({
       results.push(notebooksSectionTitle);
       results.push(...notebookResultItems);
     }
+    results.push(...extensionSearchItems);
     return results;
   }, [
     kbarResults,
@@ -255,6 +276,7 @@ const RenderResults = ({
     folderResultItems,
     notebooksSectionTitle,
     notebookResultItems,
+    extensionSearchItems,
   ]);
 
   const reportActionSelected = useCallback(
